@@ -135,7 +135,7 @@ CONTEXT="${CONTEXT:-1048576}"
 # 1,062 MiB a rank against 1,783 MiB replicated; decode 1-4% slower). Empty with KV_SHARD=1: the pool it needs (2,101,248 at 1,048,576).
 POOL="${POOL:-}"
 PARALLEL="${PARALLEL:-4}"              # requests at once (the engine's streams, TF_DS_STREAMS; the family measured 4)
-ROUND_ROWS="${ROUND_ROWS:-}"           # empty or 16: the pinned kit only has row kernels through 16 (issue #23)
+ROUND_ROWS="${ROUND_ROWS:-}"           # empty or 16..48 (default 16; rounds >16 split _rowmm_parts into 16-row pieces via patch 0017)
 # Rank 0's in-RAM prompt-state cache budget (tensorfold-native --prompt-cache-gib; empty: the engine's own default, 0.5 GiB,
 # or 4 GiB when the spill tier is on). Kept states are KV snapshots at chunk ends that later requests reuse instead of
 # prefilling again; the store evicts to stay inside this budget (prompt_cache.evicted in /health). 0 turns the cache off.

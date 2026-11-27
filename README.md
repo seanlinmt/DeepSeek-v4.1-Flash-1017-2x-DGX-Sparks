@@ -15,11 +15,20 @@ or off, and **DSpark** speculative decoding from the checkpoint's own draft bloc
 (196 GiB; its model card has no perplexity or KL measurement against the unquantized model). EAQ v1 is the recommended
 pack; the experimental EAQ v1.1 pack is opt-in with `EAQ_V1_1=1`.
 
-- **API:** OpenAI-compatible, model id `DeepSeek-V4.1-Flash-1017`, port 8888.
+- **API:** OpenAI-compatible (plus Anthropic `/v1/messages` and `/v1/responses`), default model id `deepseek-v4.1-flash` (aliases `DeepSeek-V4.1-Flash-1017`, `deepseek-flash`), port 8888.
 - **Engine:** TensorFold native (Zig 0.17.0), BertholomusAI's `dsv41` family at TP=2, one rank on each Spark.
 - **One command** on the first Spark: `./start.sh` sets up both Sparks and starts both ranks; `./stop.sh` stops them.
 - **Optional:** a [systemd user service](docs/systemd.md) to supervise both ranks (you copy and enable it; the recipe installs nothing),
   and `ABLIT=1`, the matching [Keys overlay by drowzeys](docs/abliterated.md) (needs your Hugging Face token and gated access).
+
+## What's different in this fork
+
+Compared with `MiaAI-Lab/DeepSeek-v4.1-Flash-1017-2x-DGX-Sparks`, this fork adds production scheduling, structured output, wider decode rounds, and cluster lifecycle improvements:
+
+- **Structured output ([`zig/patches/0069-structured-output.patch`](zig/patches/0069-structured-output.patch), [docs/STRUCTURED-OUTPUT.md](docs/STRUCTURED-OUTPUT.md)):** xgrammar v0.2.2 (`4d145cc1`) compiled into `libtfso.so` and loaded dynamically (`TF_DS_SO=1` by default). Supports `response_format` (`json_object`, `json_schema`), `guided_*`, and `structured_outputs` across OpenAI and Anthropic frontends; compiles asynchronously at admission (`TF_DS_SO_COMPILE_THREADS=2`, 256 MiB cache), masks logits on GPU outside captured CUDA graphs, and sends rank 1's bitmask slice over RDMA only on constrained rounds. Verified via [`tools/structure_probe.py`](tools/structure_probe.py).
+- **Short-request lanes, active KV cap & starvation-free bypass ([`zig/patches/0070-short-request-lanes.patch`](zig/patches/0070-short-request-lanes.patch), [docs/measurements-traffic-tuning.md](docs/measurements-traffic-tuning.md)):** `LaneHost.ShortLaneConfig` reserves lanes for short requests (`TF_DS_SHORT_RESERVE_LANES=1`), caps concurrent long admissions by aggregate estimated KV (`TF_ACTIVE_KV_CAP=786432`, `TF_KV_ALLOC_STEP=512`), qualifies and demotes short streams (`TF_DS_SHORT_MAX_TOKENS=6144`, `TF_SHORT_TOTAL_CTX_MAX=32768`, `TF_SHORT_DEMOTE_TOKENS=512`), and bounds short bypasses (`TF_BYPASS_MAX_SKIPS=4`) past both `full_wait` (`ContextFull`) and short-held `active_kv_cap` (`capBlockedByShort`, v2) so >786K mega-prompts cannot starve (`119/119` Zig host unit tests).
+- **Wider decode rounds (`ROUND_ROWS=16..48`) & graph cache tuning:** [`start.sh`](start.sh) allows `ROUND_ROWS` from `16` to `48` using patch `0017`'s automatic `_rowmm_parts` ≤16-row gate splitting on the pinned kit `abe07c7`, paired with raising `GRAPH_CAP` (e.g. `256`) and setting `LOOP_GUARD=0` when drafted rounds are desired on thinking requests.
+- **Cluster & operational additions:** [`start.sh`](start.sh) adds a `/mnt/nvmeof` mount circuit breaker and `gb10-tls-terminator@8888` lifecycle management; [`scripts/prepare.sh`](scripts/prepare.sh) reuses cached `ABLIT=1` overlays, local Engrams (`HEAD_ENGRAM_DIR`), and direct NFS volumes; [`scripts/config.sh`](scripts/config.sh) sets default `SERVED_NAME=deepseek-v4.1-flash` with `SERVED_ALIAS="DeepSeek-V4.1-Flash-1017 deepseek-flash"`; and [`tools/chronos_ab_bench.py`](tools/chronos_ab_bench.py), [`tools/cap_starve_bench.py`](tools/cap_starve_bench.py), and [`tools/structure_probe.py`](tools/structure_probe.py) provide reproducible mixed-traffic, starvation, and grammar probes.
 
 ## Performance
 
@@ -41,6 +50,44 @@ at 2,200 MHz, the server at `CONTEXT=524288`, up to 4 streams, drafts on, real p
 These need **Engram's tables on local disk on both Sparks** (read over NFS, prefill falls to ~690-890 tok/s). The earlier
 GPU-clock run, the `tools/bench.py` numbers on random-word prompts, the comparison with BertholomusAI's figures, the 479,012-token
 needle test and what was and was not checked are in [docs/measurements.md](docs/measurements.md).
+
+### Fork benchmarks & recent tuning
+
+#### 1. Patch `0070` mixed-traffic & starvation A/B
+
+Measured on 2× DGX Spark (`PARALLEL=8`, `CONTEXT=1048576`, `POOL=2101248`, `KV_SHARD=1`, `SPILL_GIB=64`, `ABLIT=1`, `TF_FILL_CHUNKS=1 TF_FILL_FIRST=1 TF_FILL_CUT_IN=8192`; 464 requests, 0 errors; [full report](runs/ab_0070_report.md)):
+
+| Suite / Metric | Baseline (`reserve=0`) | Patch `0070` | Delta |
+| --- | ---: | ---: | ---: |
+| Total measured wall time (`4` suites) | `4,846.5 s` | **`3,932.9 s`** | **-18.9%** |
+| Aggregate decode throughput | `27.65 tok/s` | **`33.29 tok/s`** | **+20.4%** |
+| `pool_starve` `short_bypass` TTFT p50 / p95 | `56.83 s` / `70.05 s` | **`0.48 s` / `1.75 s`** | **-99.2% / -97.5%** |
+| `pool_starve` `bg_heavy` hit rate / E2E p95 | `89.5%` / `381.30 s` | **`99.5%` / `252.15 s`** | **+10.0 pp / -33.9%** |
+| `prod_replay` (120 Poisson @ 0.18 rps) `short_util` TTFT p50 / p95 | `68.49 s` / `94.46 s` | **`1.35 s` / `35.10 s`** | **-98.0% / -62.8%** |
+| `prod_replay` wall / `opencode_cached` hit rate | `3,679.7 s` / `47.1%` | **`2,903.7 s` / `57.9%`** | **-21.1% / +10.8 pp** |
+| `cached_sat` `short_util` TTFT p50 / p95 | `57.60 s` / `65.09 s` | **`17.36 s` / `42.52 s`** | **-69.9% / -34.7%** |
+| `cap_starve_bench` (~802K cached + 20 short, v1 → v2) `mega_cached` TTFT / E2E | `75.73 s` / `76.55 s` | **`20.19 s` / `21.00 s`** | **-73.3% / -72.6%** |
+
+- `pool_starve` also eliminated `restores_room_wait_expired` (`1 → 0`) and `kv_shard.no_part` (`26 → 0`); `cap_starve_bench` v2 bounded post-queue short bypasses past `mega_cached` from `20/20` to `4`.
+- Homogeneous [sparkDash regression check](runs/sparkdash_readme_chart_0070.md) on the patch `0070` image (`512K` context, `2,200 MHz` GPU lock): 2–4 stream decode remained within noise (Code C1–C4: `117.8` / `155.6` / `162.4` / `172.5 tok/s`; Prose t=0 C2–C4: `107.8` / `129.5` / `148.1 tok/s`; 4K–256K prefill `1,956.5–2,094.1 tok/s`).
+
+#### 2. `ROUND_ROWS=32, GRAPH_CAP=256` vs `ROUND_ROWS=16, GRAPH_CAP=128` A/B
+
+Warmed sparkDash-style waves (`PARALLEL=8`, `CONTEXT=1048576`, `POOL=2101248`, `KV_SHARD=1`, `SPILL_GIB=64`, `LOOP_GUARD=1`, temperature 0; [Arm A](runs/ab_rr16_workloads.json), [Arm B](runs/ab_rr32_workloads.json)):
+
+| Workload | Concurrency | `ROUND_ROWS=16, GRAPH_CAP=128` | `ROUND_ROWS=32, GRAPH_CAP=256` | Delta | TTFT A → B |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| **Code (`clamp_00..49`, thinking off, 400 tok)** | C1 | 115.2 tok/s | 114.8 tok/s | -0.3% | 314 → 304 ms |
+| **Code** | **C4** | 146.7 tok/s | **248.7 tok/s** | **+69.6%** | 811 → 776 ms |
+| **Code** | **C8** | 140.2 tok/s *(clean rep0)* | **234.1 tok/s** | **+67.0%** | 3,137 → 1,390 ms |
+| **Prose (hash map, thinking off, 400 tok)** | C1 | 67.2 tok/s | 67.3 tok/s | +0.1% | 129 → 130 ms |
+| **Prose** | C4 | 133.9 tok/s | 134.4 tok/s | +0.4% | 395 → 385 ms |
+| **Prose** | C8 | **174.0 tok/s** | 161.5 tok/s | **-7.2%** | 709 → 705 ms |
+| **Thinking (`enable_thinking=true`, `LOOP_GUARD=1`, 256 tok)** | C1 | 69.9 tok/s | 70.2 tok/s | +0.5% | 199 → 197 ms |
+| **Thinking (`LOOP_GUARD=1`)** | C8 | **159.6 tok/s** | 148.4 tok/s | **-7.0%** | 1,089 → 1,090 ms |
+
+- **Bit-exactness & kernel split:** `10/10` [`tools/bench.py`](tools/bench.py) `token_sha` ([A](runs/ab_rr16_bench.json) vs [B](runs/ab_rr32_bench.json)) and `8/8` workload output hashes matched identically; both ranks confirmed patch `0017` `_rowmm_parts` splitting (`>16` rows). Note that `LOOP_GUARD=0` is required to enable drafted rounds during thinking.
+- **Memory tradeoff:** `ROUND_ROWS=32` uses ~0.8–1.0 GiB more RAM per Spark after load (`4.09 GiB` head / `5.67 GiB` worker vs `5.1 / 6.4 GiB` fresh at `ROUND_ROWS=16`), plus ~0.8–1.1 GiB as 128+ CUDA graphs populate under `GRAPH_CAP=256` (reaching `3.31 GiB` head / `4.59 GiB` worker post-bench with 0 evictions, vs 4,096 evictions over 6 days at `GRAPH_CAP=128`). Un-warmed `tools/bench.py` C2–C8 runs on the fresh `ROUND_ROWS=32` boot also saw cold graph-capture dips (`-13.6%` to `-23.6%`) before warming (`x8 rep1` recovered to `152.9 tok/s`).
 
 ## Requirements
 
@@ -99,12 +146,18 @@ Settings come from the environment, `scripts/local.sh` or `.env`; every setting 
 | `WORKER`, `FABRIC_PEER` | | the worker's ssh target, and its CX7 address if it is on another network than the link |
 | `CONTEXT` | 1048576 | the most positions one request may use; on a head that carries other software, 524288 is the practical limit ([memory](docs/memory-and-safety.md)) |
 | `PARALLEL` | 4 | requests at once (the family was measured at 4) |
+| `ROUND_ROWS` | empty (16) | max rows per decode round (`16..48`; `>16` splits `_rowmm_parts` via patch `0017`, improving C4–C8 draftable code at the cost of ~0.8–1.0 GiB/rank arena memory) |
+| `GRAPH_CAP` | 128 | captured CUDA-graph stretches kept per rank (`0`: uncapped); raise to `256` when using `ROUND_ROWS=32` |
 | `THINKING`, `REASONING_EFFORT` | 1, empty | think first unless a request turns it off; the default effort |
+| `THINKING_BUDGET` | empty | reasoning tokens a reply may spend before the engine closes the think block itself |
+| `LOOP_GUARD` | 0 | `1` breaks exact repeating thinking loops, but disables drafted rounds on thinking requests |
 | `DRAFTS` | 1 | the checkpoint's DSpark draft blocks (drafted replies equal plain ones) |
+| `TF_DS_SO` | 1 | xgrammar structured output (`0069`); `0` disables grammar enforcement |
+| `TF_DS_SHORT_RESERVE_LANES`, `TF_ACTIVE_KV_CAP` | `1`, `786432` | patch `0070` short-lane reservation & long-admission KV cap (plus `TF_DS_SHORT_MAX_TOKENS=6144`, `TF_SHORT_TOTAL_CTX_MAX=32768`, `TF_SHORT_DEMOTE_TOKENS=512`, `TF_BYPASS_MAX_SKIPS=4`, `TF_KV_ALLOC_STEP=512`) |
 | `EAQ_V1_1` | 0 | `1` switches to the experimental EAQ v1.1 pack |
 | `ABLIT` | 0 | `1` applies the Keys overlay ([abliterated mode](docs/abliterated.md)) |
 | `API_KEY` | 0 | `1` makes rank 0 require a key; the API is open on the network by default |
-| `HOST`, `PORT`, `SERVED_NAME`, `SERVED_ALIAS` | 0.0.0.0, 8888, `DeepSeek-V4.1-Flash-1017`, empty | |
+| `HOST`, `PORT`, `SERVED_NAME`, `SERVED_ALIAS` | 0.0.0.0, 8888, `deepseek-v4.1-flash`, `DeepSeek-V4.1-Flash-1017 deepseek-flash` | |
 | `MIN_AVAIL_GIB`, `MEMGUARD_GIB` | 112, 2.5 | the memory `start.sh` demands, and the floor under which `scripts/memguard.sh` kills a rank |
 | `SPILL_GIB`, `KV_SHARD`, `POOL` | 0 (off), 0 (off), empty | [spill v2 and KV sharding](docs/spill-and-kv-sharding.md) |
 
@@ -122,6 +175,8 @@ decode (`live`, the default; `zig/patches/README.md`, `0065`).
 - [Spill v2 and KV sharding](docs/spill-and-kv-sharding.md) (ported, off by default) and [the port's settings](docs/PORT-RECIPE.md)
 - [Abliterated mode](docs/abliterated.md)
 - [Status and measurements](docs/measurements.md): what was checked, benchmarks, the engine patches' results
+- [Traffic tuning measurements](docs/measurements-traffic-tuning.md) and [Patch `0070` A/B report](runs/ab_0070_report.md)
+- [Structured output design](docs/STRUCTURED-OUTPUT.md): xgrammar (`0069`) design, caching, and TP=2 bitmask exchange
 - [The engine](docs/zig-engine.md), [systemd](docs/systemd.md), [Hermes Agent](docs/hermes-agent.md), [fork deploys](docs/FORK-DEPLOY.md)
 - [Engine patches](zig/patches/README.md), [CHANGELOG](CHANGELOG.md), [CREDITS](CREDITS.md)
 
@@ -146,9 +201,12 @@ tools/exact.py               records a server's replies (token hashes) on a fixe
 tools/smoke.py               a quick correctness check: health, stop strings, streaming, a tool call and its result
 tools/prompt_reuse.py        a conversation resumes from its kept prompt state (from the GLM-5.3-Flash recipe)
 tools/toolcheck.py, needle.py, end_of_turn.py, anthropiccheck.py   single checks, from the GLM-5.3-Flash recipe
+tools/chronos_ab_bench.py, cap_starve_bench.py, structure_probe.py   mixed-traffic, starvation, and structured-output checks
 tools/claims/                checks of a patch's promise against a running server
 docs/zig-engine.md           how the pieces fit, and what is not verified
 docs/measurements.md       what was checked and measured on a pair of Sparks
+docs/measurements-traffic-tuning.md, STRUCTURED-OUTPUT.md   traffic tuning (`0070`) and structured output (`0069`)
+runs/ab_0070_report.md, sparkdash_readme_chart_0070.md       Patch `0070` and sparkDash benchmark reports
 docs/requirements.md, how-it-works.md, configuration.md, memory-and-safety.md, abliterated.md, spill-and-kv-sharding.md
                              the recipe's setup, settings and safety notes, one page each
 docs/PORT-RECIPE.md          the GLM port's settings, their engine mapping, deploy and rollback

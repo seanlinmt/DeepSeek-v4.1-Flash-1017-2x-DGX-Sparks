@@ -40,3 +40,8 @@ WORKER=user@192.0.2.2          # ssh target of the second Spark (key-based: ssh-
 # export TF_ACTIVE_KV_CAP=786432     # Aggregate estimated KV token cap on long admissions when other streams run (default: 786432; 0: off)
 # export TF_BYPASS_MAX_SKIPS=4       # Max short admissions bypassing a pool-blocked front request per wait (default: 4; 0: off)
 # export TF_KV_ALLOC_STEP=512        # Decode lookahead tokens added to each stream's KV estimate (default: 512; 0: full budget)
+#
+# Wider decode rounds & graph/loop tuning (measured at PARALLEL=8):
+# ROUND_ROWS=32               # Wider decode rounds (16..48; >16 splits _rowmm_parts via patch 0017). +67-70% on C4-C8 code; -7% on C8 prose; ~0.8-1.0 GiB/node extra arena RAM
+# GRAPH_CAP=256               # Larger CUDA graph cache to avoid evictions with ROUND_ROWS=32 (uses ~0.8-1.1 GiB extra RAM as graphs populate)
+# export LOOP_GUARD=0         # 0 keeps DSpark drafted rounds active on thinking requests; 1 breaks repeating think loops but disables drafting
