@@ -1,4 +1,3 @@
-scripts/local.sh
 scripts/local.sh.bak*
 scripts/apply_mia29_wo_b_graft.py
 .env
