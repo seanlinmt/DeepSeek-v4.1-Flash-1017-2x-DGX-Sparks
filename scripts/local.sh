@@ -8,9 +8,14 @@ WORKER=ai2
 HF_CACHE=/mnt/nvmeof/huggingface
 NFS_VOLUME=/mnt/nvmeof/huggingface
 
-HEAD_ENGRAM_DIR=/home/sean/.cache/dsv41-tensorfold/engram-1bae0e10
-WORKER_ENGRAM_DIR=/home/sean/.cache/dsv41-tensorfold/engram-1bae0e10
-WORKER_CACHE_DIR=/mnt/nvmeof/huggingface/tensorfold-dsv41/rank-cache-45ee5d0f
+MODEL_ID=74k1/DeepSeek-V4.1-Flash-1214-EXL3-YAQA
+MODEL_REVISION=bc59b4900e43f23876b7988c690e4c925525adfc
+ENGRAM_ID=deepseek-ai/DeepSeek-V4.1-Flash-1214
+ENGRAM_REVISION=1589ebaad349c28fa53ee02584ff0b48c1728522
+
+HEAD_ENGRAM_DIR=/home/sean/.cache/dsv41-tensorfold/engram-1589ebaa
+WORKER_ENGRAM_DIR=/home/sean/.cache/dsv41-tensorfold/engram-1589ebaa
+WORKER_CACHE_DIR=/mnt/nvmeof/huggingface/tensorfold-dsv41/rank-cache-bc59b490
 
 # 1. Serving
 CONTEXT=1048576             # Max positions for a single request (1M)
@@ -58,6 +63,7 @@ export PROMPT_CACHE_GIB=1.0
 # commented out as this slows reasoning tokens and no loopy loops have been encountered even with this off
 #export LOOP_GUARD=0
 
-export ABLIT=1
+# 1017 abliterated overlay is incompatible with 1214
+export ABLIT=0
 SERVED_NAME=deepseek-v4.1-flash
-SERVED_ALIAS="DeepSeek-V4.1-Flash-1017 deepseek-flash"
+SERVED_ALIAS="DeepSeek-V4.1-Flash-1214 DeepSeek-V4.1-Flash-1017 deepseek-flash"
