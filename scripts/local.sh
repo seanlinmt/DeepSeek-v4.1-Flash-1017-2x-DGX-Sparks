@@ -63,7 +63,7 @@ export PROMPT_CACHE_GIB=1.0
 # commented out as this slows reasoning tokens and no loopy loops have been encountered even with this off
 #export LOOP_GUARD=0
 
-# 1017 abliterated overlay is incompatible with 1214
-export ABLIT=0
+# 74k1/DeepSeek-V4.1-Flash-1214-EXL3-YAQA-ablit wo_b overlay
+export ABLIT=1
 SERVED_NAME=deepseek-v4.1-flash
-SERVED_ALIAS="DeepSeek-V4.1-Flash-1214 DeepSeek-V4.1-Flash-1017 deepseek-flash"
+SERVED_ALIAS="DeepSeek-V4.1-Flash-1214 deepseek-flash"

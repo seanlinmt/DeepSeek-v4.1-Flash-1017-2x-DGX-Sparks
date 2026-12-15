@@ -63,9 +63,18 @@ MODEL_REVISION="${MODEL_REVISION-$_rev}"
 # Keys' matching Mia EAQ 2.9 bpw overlay (not a standalone checkpoint). It matches EAQ v1, not v1.1: ABLIT=1 with
 # EAQ v1.1 is refused below; leave EAQ_V1_1=0 (the default) for the overlay.
 export ABLIT="${ABLIT:-0}"
-ABLIT_ID=drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated
-ABLIT_REVISION="${ABLIT_REVISION:-0bdc2036113c4fdda38ef6005b3cbc0bc0dfa0f0}"
-ABLIT_SIDECAR=exl3_wo_b_l10_35_mia29.safetensors
+case "$MODEL_ID" in
+  74k1/DeepSeek-V4.1-Flash-1214-EXL3-YAQA)
+    ABLIT_ID="${ABLIT_ID:-74k1/DeepSeek-V4.1-Flash-1214-EXL3-YAQA-ablit}"
+    ABLIT_REVISION="${ABLIT_REVISION:-062b89b83b74b4a76d9ae771dc082d47d8592924}"
+    ABLIT_SIDECAR="${ABLIT_SIDECAR:-exl3_wo_b_l10_35.safetensors}"
+    ;;
+  *)
+    ABLIT_ID="${ABLIT_ID:-drowzeys/keys-DeepSeek-V4.1-Flash-1017-Abliterated}"
+    ABLIT_REVISION="${ABLIT_REVISION:-0bdc2036113c4fdda38ef6005b3cbc0bc0dfa0f0}"
+    ABLIT_SIDECAR="${ABLIT_SIDECAR:-exl3_wo_b_l10_35_mia29.safetensors}"
+    ;;
+esac
 ENGRAM_ID="${ENGRAM_ID:-deepseek-ai/DeepSeek-V4.1-Flash-1017}"
 _erev=""; [[ "$ENGRAM_ID" == deepseek-ai/DeepSeek-V4.1-Flash-1017 ]] && _erev=1bae0e1088993b9b82de08f59de5be5a34e42170
 ENGRAM_REVISION="${ENGRAM_REVISION-$_erev}"
@@ -274,8 +283,8 @@ ablit_notice() {
   [[ "$ABLIT" =~ ^[01]$ ]] || die "ABLIT is 0 or 1, not $ABLIT"
   [[ "$ABLIT" == 1 ]] || return 0
   case "$MODEL_ID" in
-    Mia-AiLab/DeepSeek-V4.1-Flash-1017-EAQ-v1-2.9-bpw|Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw) ;;
-    *) die "ABLIT=1 requires the Mia EAQ v1 2.9 bpw checkpoint and its matching $ABLIT_SIDECAR overlay (EAQ_V1_1=0)" ;;
+    Mia-AiLab/DeepSeek-V4.1-Flash-1017-EAQ-v1-2.9-bpw|Mia-AiLab/DeepSeek-V4.1-Flash-1017-EXL3-EAQ-v1-2.9-bpw|74k1/DeepSeek-V4.1-Flash-1214-EXL3-YAQA) ;;
+    *) die "ABLIT=1 requires a supported checkpoint and its matching $ABLIT_SIDECAR overlay (EAQ_V1_1=0)" ;;
   esac
   [[ "$ABLIT_REVISION" =~ ^[0-9a-f]{40}$ ]] || die "ABLIT_REVISION must be a full Hugging Face commit hash"
   warn "ABLIT=1: $ABLIT_ID is gated. You must have access at https://huggingface.co/$ABLIT_ID (accept its terms while logged in) and use your Hugging Face read token: export HF_TOKEN=hf_... or hf auth login. The token's account must have access to this repository."
