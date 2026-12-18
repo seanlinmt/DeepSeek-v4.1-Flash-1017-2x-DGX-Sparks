@@ -93,9 +93,13 @@ ver, ab = q.get("version"), q.get("avg_bits")
 print(f"Verified EXL3 mul1 checkpoint (version={ver}, avg_bits={ab})")
 ' "$MODEL_DIR/config.json"
 
-log "Syncing $MODEL_DIR to $(worker_host 1):$WORKER_MODEL_DIR"
-worker 1 "mkdir -p '$WORKER_MODEL_DIR'"
-rsync -a --delete --info=progress2 "$MODEL_DIR/" "$(worker_host 1):$WORKER_MODEL_DIR/"
+if [[ "${SKIP_MODEL_SYNC:-0}" == 1 ]]; then
+  log "Skipping MODEL_DIR sync (SKIP_MODEL_SYNC=1; shared volume)"
+else
+  log "Syncing $MODEL_DIR to $(worker_host 1):$WORKER_MODEL_DIR"
+  worker 1 "mkdir -p '$WORKER_MODEL_DIR'"
+  rsync -a --delete --info=progress2 "$MODEL_DIR/" "$(worker_host 1):$WORKER_MODEL_DIR/"
+fi
 
 # ---------------------------------------------------------------- 4. external Engram shards (packed per rank)
 have_r0=0
@@ -105,6 +109,21 @@ if worker 1 "test -s $WORKER_ENGRAM_DIR/engram-l1-r1of2.bin && test -s $WORKER_E
   have_r1=1
 fi
 
+if [[ ($have_r0 -eq 0 || $have_r1 -eq 0) && -n "${ENGRAM_SOURCE_DIR:-}" && -s "$ENGRAM_SOURCE_DIR/model-00047-of-00048.safetensors" ]]; then
+  if [[ $have_r0 -eq 0 ]]; then
+    mkdir -p "$HEAD_ENGRAM_DIR"
+    log "Packing rank 0 Engram shards from $ENGRAM_SOURCE_DIR into $HEAD_ENGRAM_DIR (~94 GiB)"
+    docker run --rm --network none --user "$(id -u):$(id -g)" \
+      -v "$ENGRAM_SOURCE_DIR:/src:ro" -v "$HEAD_ENGRAM_DIR:/out" \
+      "$IMAGE" tf-dsv41-engram-pack pack /src /out --rank 0 --world 2
+    have_r0=1
+  fi
+  if [[ $have_r1 -eq 0 ]]; then
+    log "Packing rank 1 Engram shards directly on $(worker_host 1) from $ENGRAM_SOURCE_DIR into $WORKER_ENGRAM_DIR (~94 GiB)"
+    worker 1 "mkdir -p $WORKER_ENGRAM_DIR && docker run --rm --network none --user \$(id -u):\$(id -g) -v '$ENGRAM_SOURCE_DIR:/src:ro' -v $WORKER_ENGRAM_DIR:/out '$IMAGE' tf-dsv41-engram-pack pack /src /out --rank 1 --world 2"
+    have_r1=1
+  fi
+fi
 if [[ $have_r0 -eq 0 || $have_r1 -eq 0 ]]; then
   command -v hf >/dev/null || die "the Hugging Face CLI ('hf') is not installed: pip install -U huggingface_hub"
   shards=($ENGRAM_SHARDS)

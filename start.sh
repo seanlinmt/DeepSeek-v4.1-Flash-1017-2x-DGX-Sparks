@@ -216,6 +216,9 @@ need_workers
 # Rank 0 command
 SERVE=(tensorfold-dsv41 serve /model --host "$HOST" --port "$PORT" --name "$SERVED_NAME"
        --context "$CONTEXT" --parallel "$PARALLEL" --max-tokens "$MAX_TOKENS")
+if [[ -n "${SERVED_ALIAS:-}" ]]; then
+  for a in $SERVED_ALIAS; do SERVE+=(--alias "$a"); done
+fi
 [[ "$THINKING" != 0 ]] || SERVE+=(--no-thinking)
 [[ "$DRAFTS" != 0 ]] || SERVE+=(--no-drafts)
 [[ -z "$REASONING_EFFORT" ]] || SERVE+=(--reasoning-effort "$REASONING_EFFORT")

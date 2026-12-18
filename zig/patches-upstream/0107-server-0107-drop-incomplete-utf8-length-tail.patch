@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sean Lin <seanlinmt@gmail.com>
+Date: Fri, 18 Dec 2026 11:30:00 +1300
+Subject: [PATCH] server: 0107 drop incomplete trailing UTF-8 sequence on finish_reason=length
+
+When streaming ends due to max_tokens (finish_reason="length") with an
+incomplete multi-byte UTF-8 rune still pending in Incremental, drop the
+trailing U+FFFD replacement instead of emitting it in the final delta.
+---
+ zig/src/server/chat_generation.zig | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/zig/src/server/chat_generation.zig b/zig/src/server/chat_generation.zig
+index 5109cba7..7c8f1a20 100644
+--- a/zig/src/server/chat_generation.zig
++++ b/zig/src/server/chat_generation.zig
+@@ -405,12 +405,23 @@ pub const Generation = struct {
+             content = reasoning.?;
+         }
+         if (g.sink) |sink| {
++            const cut_utf8 = std.mem.eql(u8, reason, "length") and g.visible.pending();
+             const thought = g.streamed_reasoning.text.items;
+-            if (reasoning) |r| if (std.mem.startsWith(u8, r, thought) and r.len > thought.len)
+-                try g.emit(sink, try deltaOf(a, "reasoning_content", r[thought.len..]));
++            if (reasoning) |r| {
++                if (std.mem.startsWith(u8, r, thought) and r.len > thought.len) {
++                    var rtail = r[thought.len..];
++                    if (cut_utf8) {
++                        while (std.mem.endsWith(u8, rtail, "\u{fffd}")) rtail = rtail[0 .. rtail.len - "\u{fffd}".len];
++                    }
++                    if (rtail.len > 0) try g.emit(sink, try deltaOf(a, "reasoning_content", rtail));
++                }
++            }
+             const shown = if (g.calls != null) try tool_stream.endProse(a, content, if (read) content else text, g.tools, reason, g.single) else content;
+             const sent = g.streamed.text.items;
+-            const rest = if (std.mem.startsWith(u8, shown, sent) and shown.len > sent.len) shown[sent.len..] else "";
++            var rest = if (std.mem.startsWith(u8, shown, sent) and shown.len > sent.len) shown[sent.len..] else "";
++            if (cut_utf8) {
++                while (std.mem.endsWith(u8, rest, "\u{fffd}")) rest = rest[0 .. rest.len - "\u{fffd}".len];
++            }
+             if (rest.len > 0) try g.emit(sink, .{ .string = rest });
+             if (g.calls) |*c| {
+                 // the streamer reads the closers as markup the model wrote, so the call ends with the same deltas
+-- 
+2.43.0
